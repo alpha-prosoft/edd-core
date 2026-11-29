@@ -56,7 +56,8 @@
          #(filter-aggregate
            (dissoc query :query-id)
            %)
-         (event-store/get-realm-store ctx :aggregate-store))))
+         (filter #(event-store/owned-by-caller? ctx %)
+                 (event-store/get-realm-store ctx :aggregate-store)))))
 
 (defn update-aggregate-impl
   [ctx aggregate]
@@ -65,9 +66,11 @@
 
   (util/d-time
    (format "MemoryViewStore update-aggregate, id: %s, version: %s" (:id aggregate) (:version aggregate))
-   (let [aggregate (fix-keys aggregate)
+   (let [aggregate (event-store/with-owner ctx (fix-keys aggregate))
          agg-id (:id aggregate)
-         agg-version (:version aggregate)]
+         agg-version (:version aggregate)
+         same-aggregate? (fn [el] (and (= (:id el) agg-id)
+                                       (event-store/owned-by-caller? ctx el)))]
      ;; Store in history before updating current aggregate
      (event-store/update-realm-store!
       ctx
@@ -76,7 +79,7 @@
         ;; Add to history (keep all versions like aggregates_history table)
         ;; Remove existing entry with same ID+version (idempotency)
         (->> history
-             (remove (fn [el] (and (= (:id el) agg-id)
+             (remove (fn [el] (and (same-aggregate? el)
                                    (= (:version el) agg-version))))
              (cons aggregate)
              (sort-by (fn [{:keys [id version]}] [(str id) version])))))
@@ -90,7 +93,7 @@
         ;; Remove any existing aggregate with same ID, then add new version
         ;; This matches PostgreSQL behavior where only current state is stored
         (->> v
-             (remove (fn [el] (= (:id el) agg-id)))
+             (remove same-aggregate?)
              (cons aggregate)
              (sort-by (fn [{:keys [id version]}] [(str id) version])))))))
   ctx)
@@ -118,13 +121,15 @@
   "Get aggregates from aggregate-store (latest only) matching ID"
   [ctx id]
   (->> (event-store/get-realm-store ctx :aggregate-store)
-       (filter #(= (:id %) id))))
+       (filter #(and (= (:id %) id)
+                     (event-store/owned-by-caller? ctx %)))))
 
 (defn- history-matching-id-and-version
   "Get historical aggregate from aggregate-history matching ID and version"
   [ctx id version]
   (->> (event-store/get-realm-store ctx :aggregate-history)
        (filter #(and (= (:id %) id)
+                     (event-store/owned-by-caller? ctx %)
                      (= (:version %) version)))
        first))
 

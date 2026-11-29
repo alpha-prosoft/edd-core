@@ -2,6 +2,26 @@
 
 ## Changes
 
+**[AP-1141]** Event store isolates services sharing an aggregate id
+Services reuse ids across their own aggregates (an application id is both
+the user-svc application and the event-tournament-svc event list). The
+DynamoDB event store keyed events by AggregateId + EventSeq only, so such
+services shared one sequence: reads returned the other service's events
+(and only the first 1 MB page of them), the next event-seq was already
+taken and every write failed with concurrent-modification (before 2.343
+it silently overwrote the other service's event).
+
+- DynamoDB: events are written under <service>/#<id>; reads merge that
+  partition with the shared legacy one filtered by Service, follow
+  LastEvaluatedKey and drop duplicates, so existing data keeps working and
+  can be copied over later. get-max-event-seq is per service.
+- Memory event and view stores scope events and snapshots by service
+  (owner kept as metadata, stored data unchanged).
+- Request cache and applied markers are keyed by realm and service.
+- Compliance suites: category K (shared id across services: sequences,
+  reads, max seq, version filters, conflicts, >1 MB streams, full command
+  flow) and view store e5, run against memory, postgres and dynamodb/s3.
+
 **[AP-1060]** Tests read aggregates as stored
 - every request of mock/with-mock-dal (handle-cmd, apply-cmd, query,
   execute-fx) starts with its own request state like on a runtime;

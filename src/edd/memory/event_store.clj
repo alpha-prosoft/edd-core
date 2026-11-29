@@ -139,14 +139,29 @@
   []
   (get *dal-state* :command-store []))
 
+(defn with-owner
+  "Tags a stored record with the service that wrote it. Kept as metadata so
+   records read and compared in tests are exactly what was stored."
+  [ctx item]
+  (vary-meta item assoc ::owner (:service-name ctx)))
+
+(defn owned-by-caller?
+  "Services may use the same aggregate id; each sees only what it wrote.
+   Records seeded without a service (test fixtures) belong to any caller."
+  [ctx item]
+  (let [owner (::owner (meta item))]
+    (or (nil? owner)
+        (= owner (:service-name ctx)))))
+
 (defn- event-conflict?
-  [store event]
+  [ctx store event]
   (boolean
    (some (fn [e]
            (and (= (:id e)
                    (:id event))
                 (= (:event-seq e)
-                   (:event-seq event))))
+                   (:event-seq event))
+                (owned-by-caller? ctx e)))
          store)))
 
 (defn- event-conflict-error
@@ -161,10 +176,11 @@
   (util/d-time
    (format "MemoryEventStore store-event, id: %s, event-seq: %s" (:id event) (:event-seq event))
    (let [store (get-realm-store ctx :event-store)]
-     (when (event-conflict? store event)
+     (when (event-conflict? ctx store event)
        (throw (event-conflict-error event)))
      (update-realm-store! ctx :event-store
-                          (fn [v] (conj (or v []) (fix-keys event)))))))
+                          (fn [v] (conj (or v [])
+                                        (with-owner ctx (fix-keys event))))))))
 
 (defn- duplicated-within-batch
   [items key-fn]
@@ -189,7 +205,7 @@
         identities
         (map #(assoc % :service-name (:service-name ctx))
              (:identities resp))]
-    (when-let [conflict (or (some #(when (event-conflict? event-store %) %)
+    (when-let [conflict (or (some #(when (event-conflict? ctx event-store %) %)
                                   events)
                             (when-let [[id event-seq] (duplicated-within-batch
                                                        events
@@ -252,6 +268,7 @@
            (constantly true))]
      (->> (get-realm-store ctx :event-store)
           (filter #(and (= (:id %) id)
+                        (owned-by-caller? ctx %)
                         (seq-pred (:event-seq %))))
           (into [])
           (sort-by #(:event-seq %))))))
@@ -278,11 +295,11 @@
 
 (defn get-max-event-seq-impl
   [{:keys [id] :as ctx}]
-  (log/info "Emulated 'get-max-event-seq' dal function with fixed return value 0")
   (let [resp (map
               #(:event-seq %)
               (filter
-               #(= (:id %) id)
+               #(and (= (:id %) id)
+                     (owned-by-caller? ctx %))
                (get-realm-store ctx :event-store)))]
     (if (> (count resp) 0)
       (apply

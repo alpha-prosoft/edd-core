@@ -5,17 +5,15 @@
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
 
-(defn- get-realm
+(defn- scope
+  "Cached entries belong to one realm and one service: services may use the
+   same aggregate id and identity values."
   [ctx]
-  (get-in ctx [:meta :realm]))
+  [(get-in ctx [:meta :realm]) (:service-name ctx)])
 
 (defn get-aggregate
   [ctx id]
-  (get-in @request/*request* [:edd-core
-                              :cache
-                              (get-realm ctx)
-                              :aggregate
-                              id]))
+  (get-in @request/*request* (concat [:edd-core :cache] (scope ctx) [:aggregate id])))
 
 (defn clear
   []
@@ -28,20 +26,12 @@
   lambda.util/fix-keys"
   [ctx {:keys [id] :as aggregate}]
   (swap! request/*request*
-         #(assoc-in % [:edd-core
-                       :cache
-                       (get-realm ctx)
-                       :aggregate
-                       id]
+         #(assoc-in % (concat [:edd-core :cache] (scope ctx) [:aggregate id])
                     (clojure-walk/keywordize-keys aggregate))))
 
 (defn get-identity
   [ctx id]
-  (get-in @request/*request* [:edd-core
-                              :cache
-                              (get-realm ctx)
-                              :identities
-                              id]))
+  (get-in @request/*request* (concat [:edd-core :cache] (scope ctx) [:identities id])))
 
 (defn store-identities
   [ctx identities]
@@ -49,10 +39,7 @@
                       identities
                       [identities])]
     (swap! request/*request*
-           #(update-in % [:edd-core
-                          :cache
-                          (get-realm ctx)
-                          :identities]
+           #(update-in % (concat [:edd-core :cache] (scope ctx) [:identities])
                        (fn [i]
                          (reduce
                           (fn [p {:keys [identity id]}]

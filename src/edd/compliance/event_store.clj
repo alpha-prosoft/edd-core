@@ -25,6 +25,7 @@
      (consumed by edd.el.cmd/retry)
    - store-results is atomic: a conflict persists nothing"
   (:require [clojure.test :refer [deftest is testing]]
+            [edd.common :as common]
             [edd.core :as edd]
             [edd.dal :as dal]
             [edd.distribution :as distribution]
@@ -1336,3 +1337,221 @@
                      :cmd-id  (get-in effect [:commands 0 :cmd-id])
                      :id      (get-in effect [:commands 0 :id])})
                   (mapcat #(get-in % [:resp :effects]) published)))))))))
+
+;;; ============================================================================
+;;; Category K: Services Sharing an Aggregate Id
+;;; ============================================================================
+;;; Services reuse ids across their own aggregates (an application id is the
+;;; user-svc application and the event-tournament-svc event list). Each
+;;; service owns its own event stream for that id: its own sequence, reads,
+;;; conflicts and snapshots, exactly as if no other service existed.
+
+(defn- service-pair
+  []
+  [(make-ctx :service-name (keyword (str "compliance-a-" (uuid/gen))))
+   (make-ctx :service-name (keyword (str "compliance-b-" (uuid/gen))))])
+
+(defn- store-seqs!
+  [ctx agg-id seqs]
+  (doseq [event-seq seqs]
+    (store-results! (fresh-request ctx)
+                    {:events [(make-event :id agg-id
+                                          :event-seq event-seq
+                                          :attrs {:service (:service-name ctx)})]})))
+
+(defn- event-seqs
+  [ctx agg-id & [version]]
+  (mapv :event-seq (dal/get-events (assoc ctx :id agg-id :version version))))
+
+(deftest k1-services-store-same-sequence-on-shared-id
+  (testing "K1: Two services both start their stream for one aggregate id at
+            event-seq 1 without a conflict"
+    (*dal-wrapper*
+     (fn []
+       (let [[ctx-a ctx-b]
+             (service-pair)
+
+             agg-id
+             (uuid/gen)
+
+             _
+             (store-seqs! ctx-a agg-id [1])
+
+             conflict
+             (catch-store-error #(store-seqs! ctx-b agg-id [1]))]
+         (is
+          (nil? conflict)
+          (str "service B was refused event-seq 1: " (some-> conflict ex-data))))))))
+
+(deftest k2-get-events-scoped-to-service
+  (testing "K2: get-events returns only the calling service's events"
+    (*dal-wrapper*
+     (fn []
+       (let [[ctx-a ctx-b]
+             (service-pair)
+
+             agg-id
+             (uuid/gen)]
+         (store-seqs! ctx-a agg-id [1 2])
+         (store-seqs! ctx-b agg-id [3 4 5])
+
+         (is
+          (= [(:service-name ctx-a) (:service-name ctx-a)]
+             (mapv (comp keyword :service)
+                   (eventually #(= 2 (count %))
+                               #(vec (dal/get-events (assoc ctx-a :id agg-id))))))))))))
+
+(deftest k3-get-max-event-seq-scoped-to-service
+  (testing "K3: get-max-event-seq is the calling service's last event-seq"
+    (*dal-wrapper*
+     (fn []
+       (let [[ctx-a ctx-b]
+             (service-pair)
+
+             agg-id
+             (uuid/gen)]
+         (store-seqs! ctx-a agg-id [1 2])
+         (store-seqs! ctx-b agg-id [3 4 5])
+
+         (is
+          (= 2
+             (fetch-max-event-seq ctx-a agg-id 2))))))))
+
+(deftest k4-version-filters-scoped-to-service
+  (testing "K4: Reading after a snapshot version (and by range) never yields
+            another service's events"
+    (*dal-wrapper*
+     (fn []
+       (let [[ctx-a ctx-b]
+             (service-pair)
+
+             agg-id
+             (uuid/gen)]
+         (store-seqs! ctx-a agg-id [1])
+         (store-seqs! ctx-b agg-id [2 3 4 5])
+
+         (is
+          (= []
+             (event-seqs ctx-a agg-id 1))
+          "service A is up to date at its own version 1")
+
+         (is
+          (= [1]
+             (event-seqs ctx-a agg-id [1 5]))))))))
+
+(deftest k5-conflicts-stay-within-service
+  (testing "K5: A service's duplicate event-seq is still a conflict, and an
+            unrelated service's stream does not hide or cause one"
+    (*dal-wrapper*
+     (fn []
+       (let [[ctx-a ctx-b]
+             (service-pair)
+
+             agg-id
+             (uuid/gen)]
+         (store-seqs! ctx-b agg-id [1 2 3])
+
+         (is
+          (nil? (catch-store-error #(store-seqs! ctx-a agg-id [1]))))
+
+         (is
+          (= :concurrent-modification
+             (error-key (catch-store-error #(store-seqs! ctx-a agg-id [1]))))))))))
+
+(def ^:private large-attr
+  (apply str (repeat 50000 "x")))
+
+(deftest k6-get-events-reads-every-page
+  (testing "K6: get-events returns the whole stream even when it is larger
+            than one store page (DynamoDB answers at most 1 MB per query)"
+    (*dal-wrapper*
+     (fn []
+       (let [ctx
+             (make-ctx)
+
+             agg-id
+             (uuid/gen)]
+         (doseq [batch (partition 5 (range 1 31))]
+           (store-results! (fresh-request ctx)
+                           {:events (mapv #(make-event :id agg-id
+                                                       :event-seq %
+                                                       :attrs {:payload large-attr})
+                                          batch)}))
+
+         (is
+          (= (vec (range 1 31))
+             (mapv :event-seq (fetch-events ctx agg-id 30))))
+
+         (is
+          (= (vec (range 11 31))
+             (event-seqs ctx agg-id 10))))))))
+
+(defn- touch-service-ctx
+  [service-name]
+  (let [with-transport
+        (memory-distribution/register (make-ctx :service-name service-name) (atom {}))
+
+        with-view-store
+        (view-store/register with-transport)
+
+        with-cmd
+        (edd/reg-cmd with-view-store :touch
+                     (fn [_ctx cmd]
+                       {:event-id :touched
+                        :id       (:id cmd)}))
+
+        with-apply
+        (edd/reg-event with-cmd :touched
+                       (fn [aggregate _event]
+                         (update aggregate :touches (fnil inc 0))))]
+    (runtime/init with-apply edd/handler {})))
+
+(defn- touch!
+  [ctx agg-id]
+  (get-in (attempt! ctx {:request-id     (uuid/gen)
+                         :interaction-id (uuid/gen)
+                         :meta           {:realm test-realm}
+                         :commands       [{:cmd-id :touch
+                                           :id     agg-id}]})
+          [:response :result]))
+
+(deftest k7-commands-of-services-sharing-an-id
+  (testing "K7: Commands of two services on one aggregate id, interleaved,
+            all succeed and each service's aggregate holds only its own events"
+    (*dal-wrapper*
+     (fn []
+       (let [ctx-a
+             (touch-service-ctx (keyword (str "compliance-a-" (uuid/gen))))
+
+             ctx-b
+             (touch-service-ctx (keyword (str "compliance-b-" (uuid/gen))))
+
+             agg-id
+             (uuid/gen)
+
+             results
+             [(touch! ctx-a agg-id)
+              (touch! ctx-b agg-id)
+              (touch! ctx-b agg-id)
+              (touch! ctx-a agg-id)
+              (touch! ctx-b agg-id)]]
+         (is
+          (= [true true true true true]
+             (mapv :success results))
+          (pr-str (remove :success results)))
+
+         (is
+          (= 2
+             (count (fetch-events ctx-a agg-id 2))))
+
+         (is
+          (= 3
+             (count (fetch-events ctx-b agg-id 3))))
+
+         (is
+          (= 2
+             (:touches (common/get-by-id ctx-a {:id agg-id}))))
+
+         (is
+          (= 3
+             (:touches (common/get-by-id ctx-b {:id agg-id})))))))))

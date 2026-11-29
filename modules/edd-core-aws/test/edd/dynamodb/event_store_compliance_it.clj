@@ -178,3 +178,25 @@
 ;; Category J: Retried Requests
 (deftest j1-retried-request-redistributes-effects
   (compliance/j1-retried-request-redistributes-effects))
+
+;; Category K: Services Sharing an Aggregate Id
+(deftest k1-services-store-same-sequence-on-shared-id
+  (compliance/k1-services-store-same-sequence-on-shared-id))
+
+(deftest k2-get-events-scoped-to-service
+  (compliance/k2-get-events-scoped-to-service))
+
+(deftest k3-get-max-event-seq-scoped-to-service
+  (compliance/k3-get-max-event-seq-scoped-to-service))
+
+(deftest k4-version-filters-scoped-to-service
+  (compliance/k4-version-filters-scoped-to-service))
+
+(deftest k5-conflicts-stay-within-service
+  (compliance/k5-conflicts-stay-within-service))
+
+(deftest k6-get-events-reads-every-page
+  (compliance/k6-get-events-reads-every-page))
+
+(deftest k7-commands-of-services-sharing-an-id
+  (compliance/k7-commands-of-services-sharing-an-id))

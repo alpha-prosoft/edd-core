@@ -386,7 +386,7 @@ every queue record. `:resolve-user (fn [ctx request])` picks another user.
 stores, deployment), see its README:
 
 ```bash
-clojure -Sdeps '{:deps {com.alpha-prosoft/edd-core-scaffold {:mvn/version "2.343.0"}}}' \
+clojure -Sdeps '{:deps {com.alpha-prosoft/edd-core-scaffold {:mvn/version "2.344.0"}}}' \
   -M -m edd.scaffold my-svc
 ```
 

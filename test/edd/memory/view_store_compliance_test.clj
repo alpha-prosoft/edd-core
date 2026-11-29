@@ -112,6 +112,9 @@
 (deftest e4-update-aggregate-scoped-to-realm
   (compliance/e4-update-aggregate-scoped-to-realm))
 
+(deftest e5-same-aggregate-id-different-services
+  (compliance/e5-same-aggregate-id-different-services))
+
 ;; Category F: Error Handling (STRICT - All MUST throw)
 (deftest f1-aggregate-without-id-field-must-throw
   (compliance/f1-aggregate-without-id-field-must-throw))

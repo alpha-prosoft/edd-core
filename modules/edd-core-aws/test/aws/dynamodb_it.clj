@@ -59,7 +59,7 @@
 
     (is (= {:Item {:Data          {:S (util/to-json event)}
                    :EventSeq      {:N "1"}
-                   :AggregateId   {:S agg-id}
+                   :AggregateId   {:S (str "test-source/#" agg-id)}
                    :InteractionId {:S interaction-id}
                    :ItemType      {:S :event}
                    :RequestId     {:S request-id}
@@ -69,7 +69,7 @@
                    :Service       {:S :test-source}}}
            (ddb/make-request
             (assoc ctx :action "GetItem"
-                   :body {:Key       {:AggregateId {:S agg-id}
+                   :body {:Key       {:AggregateId {:S (str "test-source/#" agg-id)}
                                       :EventSeq    {:N "1"}}
                           :TableName (event-store/table-name ctx :event-store)}))))
     (let [effect-result (ddb/make-request

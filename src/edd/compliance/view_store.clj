@@ -434,6 +434,24 @@
          (is (= 10 (:count retrieved-1)))
          (is (= 20 (:count retrieved-2))))))))
 
+(deftest e5-same-aggregate-id-different-services
+  "E5: Services sharing an aggregate id keep separate snapshots and history"
+  (*dal-wrapper*
+   (fn []
+     (let [shared-id (uuid/gen)
+           ctx-a (make-ctx :service-name :ping-svc)
+           ctx-b (make-ctx :service-name :pong-svc)]
+       (store-aggregate ctx-a (make-aggregate :id shared-id :version 1 :attrs {:value "A"}))
+       (store-aggregate ctx-b (make-aggregate :id shared-id :version 7 :attrs {:value "B"}))
+       (let [retrieved-a (get-aggregate ctx-a shared-id)
+             retrieved-b (get-aggregate ctx-b shared-id)]
+         (is (= "A" (:value retrieved-a)))
+         (is (= 1 (:version retrieved-a)))
+         (is (= "B" (:value retrieved-b)))
+         (is (= 7 (:version retrieved-b)))
+         (is (nil? (get-aggregate-version ctx-a shared-id 7))
+             "service B's version must not appear in service A's history"))))))
+
 ;;; ============================================================================
 ;;; Category F: Error Handling (STRICT - All errors must throw exceptions)
 ;;; ============================================================================

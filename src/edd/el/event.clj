@@ -138,7 +138,7 @@
         agg-id (:aggregate-id apply)
         request-scoped (request/is-scoped)
         applied (and request-scoped
-                     (get-in @request/*request* [:applied realm agg-id]))]
+                     (get-in @request/*request* [:applied realm (:service-name ctx) agg-id]))]
     (util/d-time
      (format "handling-apply, id: %s, version: %s" realm (:aggregate-id apply))
 
@@ -155,7 +155,7 @@
      (when request-scoped
        ; Update cache if enabled
        (swap! request/*request*
-              #(assoc-in % [:applied realm agg-id] {:apply true})))
+              #(assoc-in % [:applied realm (:service-name ctx) agg-id] {:apply true})))
      {:apply true})))
 
 (defn handle-event
