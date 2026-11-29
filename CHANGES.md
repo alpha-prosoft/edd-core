@@ -2,6 +2,27 @@
 
 ## Changes
 
+**[AP-1143]** Event streams per service only; migration in edd-core-aws
+2.344.0 still read each id's legacy partition filtered by Service. The
+filter applies after the read, so every command on an id shared with other
+services paged all of their events (dev01: ~20x event-store reads, read
+throttles, Lambda ThrottlingException, 5 min FIFO command queue delays).
+
+- DynamoDB event store reads and writes only <service>/<id>: one query for
+  events, one for the last event-seq.
+- edd.dynamodb.migrate-streams moves legacy events of given services to
+  their stream partitions in re-runnable phases: copy (put when absent),
+  delete (only when the stream copy holds the same event), verify.
+  Integration tests cover shared ids, copies already present, differing
+  copies (kept), re-runs and services left unmigrated.
+- aws.dynamodb/make-request sends throttled requests again with backoff
+  (ThrottlingException, ProvisionedThroughputExceeded, RequestLimitExceeded,
+  TransactionInProgress, transactions cancelled for throttling or conflict)
+  instead of failing the invocation.
+
+Upgrade: a service moves past 2.344.x only after its legacy events are
+migrated; 2.344.x reads both partitions while the migration runs.
+
 **[AP-1141]** Event store isolates services sharing an aggregate id
 Services reuse ids across their own aggregates (an application id is both
 the user-svc application and the event-tournament-svc event list). The

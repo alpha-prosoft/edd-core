@@ -21,11 +21,33 @@
                                (distinct)))]
     (distinct (concat direct-table transact-tables))))
 
-(defn make-request
+(def ^:private throttle-types
+  #{"ThrottlingException"
+    "ProvisionedThroughputExceededException"
+    "RequestLimitExceeded"
+    "TransactionInProgressException"})
+
+(defn throttled?
+  "DynamoDB refused the request for throughput; it did not run, so it may be
+   sent again."
+  [error-body]
+  (let [error-type
+        (last (string/split (str (:__type error-body)) #"#"))]
+    (or (contains? throttle-types error-type)
+        (and (= "TransactionCanceledException" error-type)
+             (some #(#{"ThrottlingError" "TransactionConflict"} (:Code %))
+                   (:CancellationReasons error-body))))))
+
+(def ^:private max-throttle-attempts 8)
+
+(defn backoff-ms
+  [attempt]
+  (+ (min 2000 (* 50 (bit-shift-left 1 attempt)))
+     (rand-int 50)))
+
+(defn- send-signed
   [{:keys [aws action body]}]
-  (log/info "Make request" body)
-  (let [table-names (extract-table-names body)
-        session-token (:aws-session-token aws)
+  (let [session-token (:aws-session-token aws)
         base-headers {"X-Amz-Target" (str "DynamoDB_20120810." action)
                       "Host"         (str "dynamodb." (:region aws) ".amazonaws.com")
                       "Content-Type" "application/x-amz-json-1.0"
@@ -42,16 +64,30 @@
              :region     (:region aws)
              :access-key (:aws-access-key-id aws)
              :secret-key (:aws-secret-access-key aws)}
-        auth (common/authorize req)
-        response (common/retry
-                  #(util/http-post
-                    (str "https://" (get (:headers req) "Host") "/")
-                    {:body    (:payload req)
-                     :headers (-> (:headers req)
-                                  (dissoc "Host")
-                                  (assoc "Authorization" auth))
-                     :timeout 5000})
-                  3)
+        auth (common/authorize req)]
+    (common/retry
+     #(util/http-post
+       (str "https://" (get (:headers req) "Host") "/")
+       {:body    (:payload req)
+        :headers (-> (:headers req)
+                     (dissoc "Host")
+                     (assoc "Authorization" auth))
+        :timeout 5000})
+     3)))
+
+(defn make-request
+  [{:keys [body] :as ctx}]
+  (log/info "Make request" body)
+  (let [table-names (extract-table-names body)
+        response (loop [attempt 1]
+                   (let [response (send-signed ctx)]
+                     (if (and (> (long (or (:status response) 0)) 399)
+                              (throttled? (:body response))
+                              (< attempt max-throttle-attempts))
+                       (do (log/warn "DynamoDB throttled, retrying" (:action ctx) "attempt" attempt)
+                           (Thread/sleep (long (backoff-ms attempt)))
+                           (recur (inc attempt)))
+                       response)))
         status (long (:status response))]
     (when (contains? response :error)
       (throw (ex-info "Invocation error" (:error response))))

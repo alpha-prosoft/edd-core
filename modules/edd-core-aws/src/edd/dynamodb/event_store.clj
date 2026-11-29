@@ -249,13 +249,6 @@
         (recur next-key all-items)
         all-items))))
 
-(defn- own-events-filter
-  "Events written before streams were per service share the plain aggregate
-   id with other services' events; only the caller's are its own."
-  [ctx]
-  {:Service {:AttributeValueList [{:S (keyword (:service-name ctx))}]
-             :ComparisonOperator "EQ"}})
-
 (defn- event-seq-condition
   [version]
   (if (vector? version)
@@ -267,24 +260,10 @@
 
 (defn- stream-events
   [ctx id version]
-  (let [seq-condition
-        (event-seq-condition version)
-
-        own
-        (query-all ctx {:KeyConditions {:AggregateId {:AttributeValueList [{:S (stream-id ctx id)}]
-                                                      :ComparisonOperator "EQ"}
-                                        :EventSeq    seq-condition}})
-
-        legacy
-        (query-all ctx {:KeyConditions {:AggregateId {:AttributeValueList [{:S id}]
-                                                      :ComparisonOperator "EQ"}
-                                        :EventSeq    seq-condition}
-                        :QueryFilter   (own-events-filter ctx)})]
-    (->> (concat legacy own)
-         (map #(util/to-edn (get-in % [:Data :S])))
-         (reduce #(assoc %1 (:event-seq %2) %2) (sorted-map))
-         vals
-         vec)))
+  (->> (query-all ctx {:KeyConditions {:AggregateId {:AttributeValueList [{:S (stream-id ctx id)}]
+                                                     :ComparisonOperator "EQ"}
+                                       :EventSeq    (event-seq-condition version)}})
+       (mapv #(util/to-edn (get-in % [:Data :S])))))
 
 (defmethod get-events
   :dynamodb
@@ -311,34 +290,18 @@
                           interaction-id (assoc :interaction-id interaction-id)
                           invocation-id (assoc :invocation-id invocation-id))))))
 
-(defn- last-event-seq
-  "Highest EventSeq of the caller's items in a partition, newest first,
-   paging past other services' items."
-  [ctx partition-key query-filter]
-  (loop [start-key nil]
-    (let [resp
-          (dynamodb/make-request
-           (assoc ctx :action "Query"
-                  :body (cond-> {:KeyConditions    {:AggregateId {:AttributeValueList [{:S partition-key}]
-                                                                  :ComparisonOperator "EQ"}}
-                                 :ScanIndexForward false
-                                 :TableName        (table-name ctx :event-store)}
-                          (nil? query-filter) (assoc :Limit 1)
-                          query-filter        (assoc :QueryFilter query-filter)
-                          start-key           (assoc :ExclusiveStartKey start-key))))
-
-          event
-          (first (:Items resp))]
-      (cond
-        event (Integer/parseInt (get-in event [:EventSeq :N]))
-        (:LastEvaluatedKey resp) (recur (:LastEvaluatedKey resp))
-        :else 0))))
-
 (defmethod get-max-event-seq
   :dynamodb
   [{:keys [id] :as ctx}]
-  (max (last-event-seq ctx (stream-id ctx id) nil)
-       (last-event-seq ctx id (own-events-filter ctx))))
+  (let [resp
+        (dynamodb/make-request
+         (assoc ctx :action "Query"
+                :body {:KeyConditions    {:AggregateId {:AttributeValueList [{:S (stream-id ctx id)}]
+                                                        :ComparisonOperator "EQ"}}
+                       :ScanIndexForward false
+                       :Limit            1
+                       :TableName        (table-name ctx :event-store)}))]
+    (Integer/parseInt (get-in resp [:Items 0 :EventSeq :N] "0"))))
 
 (defn create-effect-id
   [request-id breadcrumbs]
